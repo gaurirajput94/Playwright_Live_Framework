@@ -1,0 +1,232 @@
+pipeline {
+    agent any
+
+    parameters {
+        choice(
+            name: 'ENV',
+            choices: ['dev', 'stage', 'prod'],
+            description: 'Select environment for Playwright execution'
+        )
+        string(
+        name: 'TEST_TAG',
+        defaultValue: '',
+        description: 'Playwright test tag filter'
+        )
+}
+
+stages {
+        //CHECKOUT CODE
+        stage('Checkout Code') {
+            steps {
+                echo "=============================="
+                echo "Pulling code from Github......"
+                echo "=============================="
+                checkout scm
+            }
+        }
+        //INSTALL DEPENDENCIES
+        stage('Install Dependencies') {
+            steps {
+                bat '''
+                    @echo off
+
+                    echo ===========================================
+                    echo checking environment runtimes
+                    echo ===========================================
+
+                    node -v
+                    call npm -v
+
+                    echo ===========================================
+                    echo checking Package module type
+                    echo ===========================================
+
+                    node -p "require('./package.json').type"
+
+                    echo ===========================================
+                    echo Installing NPM dependencies
+                    echo ===========================================
+
+                    call npm ci
+
+                    echo ===========================================
+                    echo Installing Playwright browsers (chromium)
+                    echo ===========================================
+
+                    call npx playwright install chromium
+                '''
+            }
+        }
+
+        //COMPILE TYPESCRIPT
+        stage('Compile TypeScript'){
+            steps{
+                bat '''
+                @echo off
+                echo ===========================================
+                echo Compiling TypeScript
+                echo ===========================================
+
+                call npx --no-install tsc --noEmit
+            '''
+            }
+        }
+
+        //RUN PLAYWRIGHT TESTS
+        stage('Execute Playwright Tests') {
+            steps {
+
+                catchError(
+                    buildResult: 'FAILURE',
+                    stageResult: 'FAILURE'
+                ){
+                    withEnv(["ENV=${params.ENV}"]) {
+                script {
+                    def filterOption = ""
+
+                        if (params.TEST_TAG?.trim()) {
+                            filterOption = "--grep \"${params.TEST_TAG.trim()}\""
+                            echo "Running tests matching tag '${params.TEST_TAG.trim()}' in headless mode on ENV=${params.ENV}"
+                           
+                        } else {
+                            echo "Running ALL test cases in headless mode on ENV=${params.ENV}"
+                        }
+                        bat """
+                            @echo off
+
+                            echo =================================================
+                            echo Running Playwright Tests (Headless)
+                            echo Environment : %ENV%
+                            echo Tag Filter : ${params.TEST_TAG?.trim() ? params.TEST_TAG.trim() : 'ALL TESTS'}
+                            echo =================================================
+
+                            REM =================================================
+                            REM copy environment configuration if needed
+                            REM =================================================
+
+                            if not exist ".env.%ENV%"(
+                                if exist "config\\\\.env.%ENV%" (
+                                    echo copying config\\\\.env.%ENV% to root.env.%ENV%
+                                    copy "config\\\\.env.%ENV% " ".env.%ENV%"
+                                ) else (
+                                    echo WARNING: config\\\\.env.%ENV% not found
+                                )
+                            )
+                            echo =================================================
+                            echo Starting Playwright Tests
+                            echo =================================================
+
+                            call npx playwright test ${filterOption}
+                        """
+
+                    }
+                }
+            }
+        }
+    }
+}
+
+//POST ACTIONS
+    post {
+        always {
+            script{
+                //GET BUILD STATUS
+                def buildStatus = currentBuild.currentResult ?: 'UNKNOWN'
+                echo "================================================="
+                echo "Final Build Status: ${buildStatus}"
+                echo "================================================="
+
+                //PUBLISH ALLURE REPORT
+                echo "================================================="
+                echo "Publishing Allure Report"
+                echo "================================================="
+
+                if (fileExists('allure-results')){
+                    allure([
+                        includeProperties: false,
+                        jdk: '',
+                        results: [[path: 'allure-results']]
+                    ])
+                    echo "Allure report published successfully."
+                }
+                else{
+                    echo "No allure-results directory found. Skipping Allure report."
+                }
+
+                //ARCHIVE REPORTS AND ARTIFACTS
+                echo "================================================="
+                echo "Archiving Reports and Artifacts"
+                echo "================================================="
+
+                archiveArtifacts(
+                artifacts: 'playwright-report/**,test-results/**,allure-results/**',
+                allowEmptyArchive: true
+            )
+
+            //BUILD INFORMATION
+                echo "================================================="
+                echo "Preparing Build Email"
+                echo "================================================="
+
+            //BUILD USER
+            def causes = currentBuild.getBuildCauses(
+                'hudson.model.Cause$UserCause'
+            )
+
+            def buildUser = 'Automated / Unknown'
+            if (causes && causes.size()>0){
+                buildUser = causes[0].userId ?: 'Unknown User'
+            }
+
+            //ENVIRONMENT
+            def environmentName = params.ENV ?: 'N/A'
+
+            //TEST TAG
+            def testTag = params.TEST_TAG?.trim()
+            ? params.TEST_TAG.trim(): 'ALL TESTS'
+
+            //STATUS DISPLAY
+            def emoji
+            def statusTag
+            def statusColor
+
+            if (buildStatus == 'SUCCESS'){
+                emoji = '✅'
+                statusTag = '[SUCCESS]'
+                statusColor = '#28a745'
+
+            }else if(buildStatus == 'FAILURE'){
+                emoji = '❌'
+                statusTag = '[FAILED]'
+                statusColor = '#dc3545'
+
+            }else if(buildStatus == 'UNSTABLE'){
+                emoji = '⚠️'
+                statusTag= 'UNSTABLE'
+                statusColor = '#f39c12'
+
+            }else if(buildStatus == 'ABORTED'){
+                emoji = '⛔'
+                statusTag= 'ABORTED'
+                statusColor= '#6c757d'
+            }else{
+                emoji = '🛑'
+                statusTag= "[${buildStatus}]"
+                statusColor= '#2E86C1'
+            }
+
+            echo "Build Status: ${buildStatus}"
+            echo "Environment : ${environmentName}"
+            echo "Test tag    : ${testTag}"
+            echo "Started By  : ${buildUser}"
+
+            //INFO MAIL
+            echo "================================================="
+            echo "Sending Build Email"
+            echo "================================================="
+
+            }
+            
+        }
+    }
+}

@@ -1,0 +1,8 @@
+{
+    "validAccountCreation":{
+        "firstName" : "Playwright",
+        "lastname" : "Automation",
+        "emailAddress" : "Test",
+        "password" : "Test@123"
+    }
+}
